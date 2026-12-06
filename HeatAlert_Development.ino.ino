@@ -10,7 +10,7 @@
 
 #include "MAX30105.h"
 #include "heartRate.h"
-
+#include "spo2_algorithm.h"
 // OLED libraries
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -87,6 +87,17 @@ float objectTemperature = 0;
 // MAX30102
 long irValue = 0;
 long redValue = 0;
+//SpO2 calculation
+#define SPO2_BUFFER_SIZE 100
+
+uint32_t irBuffer[SPO2_BUFFER_SIZE];
+uint32_t redBuffer[SPO2_BUFFER_SIZE];
+
+int32_t spo2 = 0;
+int8_t validSPO2 = 0;
+int32_t algorithmHeartRate = 0;
+int8_t validAlgorithmHeartRate = 0;
+int32_t spo2SampleCount = 0;
 
 float heartRate = 0;
 int averageHeartRate = 0;
@@ -434,20 +445,59 @@ void readMAX30102() {
 
   // Process every available sample
   while (particleSensor.available()) {
+    
 
     irValue = particleSensor.getIR();
 
     redValue = particleSensor.getRed();
+    
 
     // Add raw IR signal to the graph
     addPPGSample(irValue);
 
     // Approximate finger detection
     fingerDetected = (irValue > 50000);
+    Serial.print("IR: ");
+    Serial.print(irValue);
+    Serial.print(" | Finger: ");
+    Serial.println(fingerDetected ? "YES" : "NO");
 
     if (fingerDetected) {
 
+      // store SpO2 samples
+      if (spo2SampleCount < SPO2_BUFFER_SIZE) {
+      redBuffer[spo2SampleCount] = (uint32_t)redValue;
+      irBuffer[spo2SampleCount]= (uint32_t)irValue;
+      spo2SampleCount++;
+    }
+
+    // Calculate SpO2
+    if (spo2SampleCount == SPO2_BUFFER_SIZE) {
+      maxim_heart_rate_and_oxygen_saturation(
+        irBuffer,
+        SPO2_BUFFER_SIZE,
+        redBuffer,
+        &spo2,
+        &validSPO2,
+        &algorithmHeartRate,
+        &validAlgorithmHeartRate
+      );
+
+      if (validSPO2) {
+        Serial.print("SpO2: ");
+        Serial.print(spo2);
+        Serial.println("%");
+      } else {
+        Serial.println("SpO2: Invalid");
+      }
+
+
+      spo2SampleCount = 0;
+    }
+
+
       // Detect heartbeat
+      
       if (checkForBeat(irValue)) {
 
         long currentTime = millis();
@@ -484,14 +534,15 @@ void readMAX30102() {
             heartRateAvailable = true;
           }
         }
-
         lastBeat = currentTime;
       }
 
     } else {
+      // No finger detected
+      spo2SampleCount = 0;
+      validSPO2 = 0;
 
       heartRateAvailable = false;
-
       lastBeat = 0;
 
       rateSpot = 0;
